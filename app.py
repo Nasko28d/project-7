@@ -13,12 +13,18 @@ st.set_page_config(
 # 2. Персонализиран фон (Background) и стил
 page_bg_css = """
 <style>
+/* Само полупрозрачен цветен нюанс върху фона на темата,
+   така че текстът остава четим и в светъл, и в тъмен режим. */
 [data-testid="stAppViewContainer"] {
-    background: linear-gradient(135deg, #e0f2fe 0%, #f0fdf4 50%, #fef9c3 100%);
+    background-image: linear-gradient(
+        135deg,
+        rgba(56, 189, 248, 0.14) 0%,
+        rgba(74, 222, 128, 0.10) 50%,
+        rgba(250, 204, 21, 0.12) 100%
+    );
 }
 [data-testid="stSidebar"] {
-    background-color: rgba(255, 255, 255, 0.9);
-    border-right: 1px solid #cbd5e1;
+    border-right: 1px solid rgba(128, 128, 128, 0.3);
 }
 [data-testid="stHeader"] {
     background-color: rgba(0, 0, 0, 0);
