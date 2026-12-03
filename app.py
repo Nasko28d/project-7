@@ -2,6 +2,10 @@ import streamlit as st
 from docx import Document
 import io
 import random
+import json
+import datetime
+import pandas as pd
+from pathlib import Path
 
 # 1. Настройки на страницата
 st.set_page_config(
@@ -194,12 +198,122 @@ def create_email_word(subject, body):
     return buffer
 
 
+
+# ---------- Помощни функции за дневника ----------
+JOURNAL_FILE = Path(__file__).with_name("dnevnik.json")
+GRADE_TYPES = ["Устно изпитване", "Контролна работа", "Тест", "Домашна работа", "Проект / Реферат", "Активност в час", "Срочна / Годишна"]
+ABS_KINDS = ["Неуважително", "Уважително"]
+GR_COLS = ["student", "subject", "date", "grade", "type", "note"]
+AB_COLS = ["student", "date", "kind", "hours", "note"]
+GR_NAMES = {"student": "Ученик", "subject": "Предмет", "date": "Дата", "grade": "Оценка", "type": "Вид", "note": "Бележка"}
+AB_NAMES = {"student": "Ученик", "date": "Дата", "kind": "Вид", "hours": "Часове", "note": "Бележка"}
+
+
+def load_journal():
+    data = {}
+    if JOURNAL_FILE.exists():
+        try:
+            data = json.loads(JOURNAL_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            # повреден файл - запазваме копие, за да не се загубят данните
+            JOURNAL_FILE.replace(JOURNAL_FILE.with_suffix(".bak"))
+            data = {}
+    data.setdefault("students", [])
+    data.setdefault("grades", [])
+    data.setdefault("absences", [])
+    return data
+
+
+def save_journal(data):
+    JOURNAL_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def pretty_df(df, mapping):
+    d = df.copy()
+    if "date" in d.columns and not d.empty:
+        d = d.sort_values("date", ascending=False)
+        d["date"] = pd.to_datetime(d["date"]).dt.strftime("%d.%m.%Y")
+    return d.rename(columns=mapping)
+
+
+def build_summary(data):
+    rows = []
+    for name in data["students"]:
+        gr = [g["grade"] for g in data["grades"] if g["student"] == name]
+        ab = [a for a in data["absences"] if a["student"] == name]
+        exc = sum(int(a.get("hours", 1)) for a in ab if a.get("kind") == "Уважително")
+        unexc = sum(int(a.get("hours", 1)) for a in ab if a.get("kind") != "Уважително")
+        rows.append({
+            "Ученик": name,
+            "Брой оценки": len(gr),
+            "Среден успех": round(sum(gr) / len(gr), 2) if gr else None,
+            "Уважителни (ч.)": exc,
+            "Неуважителни (ч.)": unexc,
+            "Общо отсъствия (ч.)": exc + unexc,
+        })
+    return pd.DataFrame(rows)
+
+
+def create_table_word(title, sections):
+    doc = Document()
+    doc.add_heading(title, level=1)
+    for heading, df in sections:
+        doc.add_heading(heading, level=2)
+        if df.empty:
+            doc.add_paragraph("Няма данни.")
+            continue
+        table = doc.add_table(rows=1, cols=len(df.columns))
+        table.style = 'Table Grid'
+        for i, col in enumerate(df.columns):
+            table.rows[0].cells[i].text = str(col)
+            table.rows[0].cells[i].paragraphs[0].runs[0].bold = True
+        for _, row in df.iterrows():
+            cells = table.add_row().cells
+            for i, v in enumerate(row):
+                cells[i].text = "" if pd.isna(v) else str(v)
+    buffer = io.BytesIO()
+    doc.save(buffer)
+    buffer.seek(0)
+    return buffer
+
+
+def editor_to_grades(df):
+    out = []
+    for _, r in df.iterrows():
+        if pd.isna(r["student"]) or pd.isna(r["grade"]) or pd.isna(r["date"]) or pd.isna(r["subject"]) or not str(r["subject"]).strip():
+            continue
+        out.append({
+            "student": str(r["student"]),
+            "subject": str(r["subject"]).strip(),
+            "date": pd.to_datetime(r["date"]).date().isoformat(),
+            "grade": int(r["grade"]),
+            "type": "" if pd.isna(r["type"]) else str(r["type"]),
+            "note": "" if pd.isna(r["note"]) else str(r["note"]),
+        })
+    return out
+
+
+def editor_to_absences(df):
+    out = []
+    for _, r in df.iterrows():
+        if pd.isna(r["student"]) or pd.isna(r["date"]):
+            continue
+        out.append({
+            "student": str(r["student"]),
+            "date": pd.to_datetime(r["date"]).date().isoformat(),
+            "kind": r["kind"] if not pd.isna(r["kind"]) else "Неуважително",
+            "hours": 1 if pd.isna(r["hours"]) else int(r["hours"]),
+            "note": "" if pd.isna(r["note"]) else str(r["note"]),
+        })
+    return out
+
+
 # 3. Странично меню
 st.sidebar.header("🛠️ Инструменти")
 tool = st.sidebar.radio(
     "Изберете функция:",
     [
-        "💬 Чат с исторически герой",
+        "📒 Дневник (оценки и отсъствия)",
         "📝 Генератор на тест (от въведени въпроси)",
         "📋 Бърз план на урок (Шаблон)",
         "📊 Критериална матрица (Рубрика)",
@@ -209,92 +323,259 @@ tool = st.sidebar.radio(
 )
 
 # =========================================================
-# ИНСТРУМЕНТ 1: ЧАТБОТ БЕЗ API
+# ИНСТРУМЕНТ: ДНЕВНИК ЗА ОЦЕНКИ И ОТСЪСТВИЯ
 # =========================================================
-if tool == "💬 Чат с исторически герой":
-    st.subheader("🎭 Среща с историческа личност")
+if tool == "📒 Дневник (оценки и отсъствия)":
+    st.subheader("📒 Дневник за оценки и отсъствия")
 
-    col1, col2 = st.columns([3, 1])
-    with col1:
-        hero = st.selectbox("Изберете събеседник:", ["Васил Левски", "Христо Ботев", "Иван Вазов"])
-    with col2:
-        st.write("")
-        st.write("")
-        if st.button("🗑️ Изчисти"):
-            st.session_state.chat_history = []
-            st.session_state.active_hero = None
-            st.rerun()
+    if "journal" not in st.session_state:
+        st.session_state.journal = load_journal()
+    J = st.session_state.journal
+    st.caption(f"Данните се записват във файла **{JOURNAL_FILE.name}** до приложението. Правете от време на време копие на този файл.")
 
-    heroes_db = {
-        "Васил Левски": {
-            "greeting": "Здравейте, млади приятели! Аз съм Васил Левски. Попитайте ме за моя роден град, за комитетите или за моя завет!",
-            "topics": {
-                "роден": "Роден съм на 18 юли 1837 г. в будния подбалкански град Карлово в семейството на Иван и Гина Кунчеви.",
-                "карлово": "Карлово е моят роден край. Там оставих майка си, за да тръгна по пътя на народната свобода.",
-                "комитет": "Създадох Вътрешната революционна организация, защото вярвах, че освобождението ни трябва да дойде от самите нас, а не от чужда помощ.",
-                "девиз": "Моят завет е кратък: 'Дела трябват, а не думи!' и 'Ако печеля, печеля за цял народ – ако загубя, губя само мене си.'",
-                "свобода": "Ние сме във времето и времето е в нас; то нас обръща и ние него обръщаме. Свободата иска чисти и единни сърца!"
-            },
-            "suggestions": ["Къде си роден?", "Какъв е твоят девиз?", "Защо създаде комитетите?"]
-        },
-        "Христо Ботев": {
-            "greeting": "Здравейте, юнаци! Аз съм Христо Ботев – поет и революционер. Какво искате да знаете за моята поезия, вестниците или четата?",
-            "topics": {
-                "роден": "Роден съм на 6 януари 1848 г. в Калофер. Баща ми, даскал Ботьо Петков, ме научи да обичам книгата и родината.",
-                "поезия": "Написах само 20 стихотворения, но в тях вложих цялата си душа – 'Хаджи Димитър', 'Майце си', 'Моята молитва', 'На прощаване'.",
-                "козлодуй": "През май 1876 г. с моята чета превзехме кораба 'Радецки' и слязохме на българския бряг при Козлодуй, за да помогнем на Априлското въстание.",
-                "свобода": "Тоз, който падне в бой за свобода, той не умира!"
-            },
-            "suggestions": ["Къде си роден?", "Разкажи за твоята поезия", "Какво стана при Козлодуй?"]
-        },
-        "Иван Вазов": {
-            "greeting": "Добре дошли, драги ученици! Аз съм Иван Вазов. Питайте ме за 'Под игото', за българския език или за моите пътешествия из родината.",
-            "topics": {
-                "роден": "Роден съм на 9 юли 1850 г. в Сопот – красив град в полите на Стара планина.",
-                "под игото": "Романът 'Под игото' написах в изгнание в Одеса. В него описах живота на българите в навечерието на Априлското въстание.",
-                "език": "В стихотворението 'Българският език' защитих нашата реч от онези, които я наричаха груба. Тя е свещена и звучна!",
-                "опълченците": "'Опълченците на Шипка' е част от цикъла 'Епопея на забравените', с който исках да припомня героизма на българите."
-            },
-            "suggestions": ["Къде си роден?", "Как написа 'Под игото'?", "Защо написа 'Българският език'?"]
-        }
-    }
+    tab_st, tab_gr, tab_ab, tab_rep = st.tabs(["👥 Ученици", "📝 Оценки", "🗓️ Отсъствия", "📊 Справки"])
 
-    current_hero = heroes_db[hero]
+    # ---------- УЧЕНИЦИ ----------
+    with tab_st:
+        names_text = st.text_area(
+            "Ученици (по един на ред):",
+            value="\n".join(J["students"]),
+            height=250,
+            key="students_text"
+        )
+        if st.button("💾 Запази списъка", key="save_students"):
+            new_list = []
+            for n in names_text.split("\n"):
+                n = n.strip()
+                if n and n not in new_list:
+                    new_list.append(n)
+            J["students"] = new_list
+            save_journal(J)
+            st.success(f"Записани са {len(new_list)} ученици.")
+        st.caption("Ако махнете ученик от списъка, оценките и отсъствията му остават във файла, но не се показват в справките.")
 
-    if "chat_history" not in st.session_state or st.session_state.get("active_hero") != hero:
-        st.session_state.active_hero = hero
-        st.session_state.chat_history = [{"role": "assistant", "content": current_hero["greeting"]}]
+    # ---------- ОЦЕНКИ ----------
+    with tab_gr:
+        if not J["students"]:
+            st.info("Първо добавете ученици в раздел „Ученици“.")
+        else:
+            with st.form("grade_form"):
+                c1, c2 = st.columns(2)
+                with c1:
+                    g_student = st.selectbox("Ученик:", J["students"])
+                    g_subject = st.text_input("Предмет:", value=st.session_state.get("last_subject", ""))
+                    g_date = st.date_input("Дата:", value=datetime.date.today())
+                with c2:
+                    g_grade = st.selectbox("Оценка:", [6, 5, 4, 3, 2])
+                    g_type = st.selectbox("Вид:", GRADE_TYPES)
+                    g_note = st.text_input("Бележка (по желание):")
+                if st.form_submit_button("➕ Добави оценка", type="primary"):
+                    if not g_subject.strip():
+                        st.warning("Моля, въведете предмет.")
+                    else:
+                        J["grades"].append({
+                            "student": g_student, "subject": g_subject.strip(),
+                            "date": g_date.isoformat(), "grade": int(g_grade),
+                            "type": g_type, "note": g_note.strip()
+                        })
+                        save_journal(J)
+                        st.session_state.last_subject = g_subject.strip()
+                        st.success(f"Добавена оценка {g_grade} на {g_student}.")
 
-    for msg in st.session_state.chat_history:
-        with st.chat_message(msg["role"]):
-            st.markdown(msg["content"])
+            with st.expander("📋 Бързо въвеждане за целия клас (напр. след контролна)"):
+                with st.form("bulk_grade_form"):
+                    b1, b2, b3 = st.columns(3)
+                    with b1:
+                        b_subject = st.text_input("Предмет:", value=st.session_state.get("last_subject", ""), key="b_subject")
+                    with b2:
+                        b_date = st.date_input("Дата:", value=datetime.date.today(), key="b_date")
+                    with b3:
+                        b_type = st.selectbox("Вид:", GRADE_TYPES, index=1, key="b_type")
+                    base = pd.DataFrame({
+                        "Ученик": J["students"],
+                        "Оценка": pd.Series([None] * len(J["students"]), dtype="object")
+                    })
+                    edited = st.data_editor(
+                        base, hide_index=True, disabled=["Ученик"], key="bulk_editor",
+                        column_config={"Оценка": st.column_config.SelectboxColumn("Оценка", options=["2", "3", "4", "5", "6"])}
+                    )
+                    if st.form_submit_button("➕ Запиши попълнените оценки", type="primary"):
+                        if not b_subject.strip():
+                            st.warning("Моля, въведете предмет.")
+                        else:
+                            added = 0
+                            for _, r in edited.iterrows():
+                                if r["Оценка"] is not None and not pd.isna(r["Оценка"]):
+                                    J["grades"].append({
+                                        "student": r["Ученик"], "subject": b_subject.strip(),
+                                        "date": b_date.isoformat(), "grade": int(r["Оценка"]),
+                                        "type": b_type, "note": ""
+                                    })
+                                    added += 1
+                            if added:
+                                save_journal(J)
+                                st.session_state.last_subject = b_subject.strip()
+                            st.success(f"Записани оценки: {added}.")
 
-    st.write("💡 **Бързи въпроси (натиснете бутон или напишете свой въпрос долу):**")
-    b_cols = st.columns(len(current_hero["suggestions"]))
-    clicked_question = None
-    for idx, q_text in enumerate(current_hero["suggestions"]):
-        if b_cols[idx].button(q_text, key=f"btn_{idx}"):
-            clicked_question = q_text
+        st.markdown("#### Записани оценки")
+        gdf = pd.DataFrame(J["grades"], columns=GR_COLS)
+        if gdf.empty:
+            st.info("Още няма въведени оценки.")
+        else:
+            f1, f2 = st.columns(2)
+            f_student = f1.selectbox("Покажи ученик:", ["Всички"] + sorted(gdf["student"].unique()), key="gr_f_student")
+            f_subject = f2.selectbox("Предмет:", ["Всички"] + sorted(gdf["subject"].unique()), key="gr_f_subject")
+            view = gdf
+            if f_student != "Всички":
+                view = view[view["student"] == f_student]
+            if f_subject != "Всички":
+                view = view[view["subject"] == f_subject]
+            st.dataframe(pretty_df(view, GR_NAMES), hide_index=True)
+            if not view.empty:
+                st.caption(f"Среден успех на показаните оценки: **{view['grade'].mean():.2f}** (брой: {len(view)})")
 
-    typed_question = st.chat_input(f"Попитайте {hero}...")
-    user_query = clicked_question or typed_question
+            with st.expander("✏️ Редактиране / изтриване на оценки"):
+                st.caption("Променете клетка или изберете ред и натиснете Delete, за да го изтриете. След това натиснете „Запази промените“.")
+                edit_df = gdf.copy()
+                edit_df["date"] = pd.to_datetime(edit_df["date"]).dt.date
+                edited_gr = st.data_editor(
+                    edit_df, num_rows="dynamic", hide_index=True, key="grades_editor",
+                    column_config={
+                        "student": st.column_config.SelectboxColumn("Ученик", options=J["students"]),
+                        "subject": st.column_config.TextColumn("Предмет"),
+                        "date": st.column_config.DateColumn("Дата"),
+                        "grade": st.column_config.NumberColumn("Оценка", min_value=2, max_value=6, step=1),
+                        "type": st.column_config.SelectboxColumn("Вид", options=GRADE_TYPES),
+                        "note": st.column_config.TextColumn("Бележка"),
+                    }
+                )
+                if st.button("💾 Запази промените", key="save_grades_edit"):
+                    J["grades"] = editor_to_grades(edited_gr)
+                    save_journal(J)
+                    st.success("Промените са записани.")
+                    st.rerun()
 
-    if user_query:
-        st.session_state.chat_history.append({"role": "user", "content": user_query})
+    # ---------- ОТСЪСТВИЯ ----------
+    with tab_ab:
+        if not J["students"]:
+            st.info("Първо добавете ученици в раздел „Ученици“.")
+        else:
+            with st.form("absence_form"):
+                a1, a2 = st.columns(2)
+                with a1:
+                    a_students = st.multiselect("Отсъстващи ученици:", J["students"])
+                    a_date = st.date_input("Дата:", value=datetime.date.today(), key="a_date")
+                with a2:
+                    a_kind = st.radio("Вид:", ABS_KINDS, horizontal=True)
+                    a_hours = st.number_input("Брой часове:", min_value=1, max_value=10, value=1, step=1,
+                                              help="За цял учебен ден въведете броя часове по програма.")
+                a_note = st.text_input("Бележка (по желание, напр. болест, медицинска бележка):")
+                if st.form_submit_button("➕ Добави отсъствие", type="primary"):
+                    if not a_students:
+                        st.warning("Изберете поне един ученик.")
+                    else:
+                        for st_name in a_students:
+                            J["absences"].append({
+                                "student": st_name, "date": a_date.isoformat(), "kind": a_kind,
+                                "hours": int(a_hours), "note": a_note.strip()
+                            })
+                        save_journal(J)
+                        st.success(f"Записани отсъствия: {len(a_students)}.")
 
-        reply = None
-        q_lower = user_query.lower()
-        for keyword, answer in current_hero["topics"].items():
-            if keyword in q_lower:
-                reply = answer
-                break
+        st.markdown("#### Записани отсъствия")
+        adf = pd.DataFrame(J["absences"], columns=AB_COLS)
+        if adf.empty:
+            st.info("Още няма въведени отсъствия.")
+        else:
+            fa = st.selectbox("Покажи ученик:", ["Всички"] + sorted(adf["student"].unique()), key="ab_f_student")
+            aview = adf if fa == "Всички" else adf[adf["student"] == fa]
+            st.dataframe(pretty_df(aview, AB_NAMES), hide_index=True)
+            if not aview.empty:
+                exc_h = int(aview.loc[aview["kind"] == "Уважително", "hours"].sum())
+                unexc_h = int(aview.loc[aview["kind"] != "Уважително", "hours"].sum())
+                st.caption(f"Уважителни: **{exc_h} ч.** | Неуважителни: **{unexc_h} ч.** | Общо: **{exc_h + unexc_h} ч.**")
 
-        if not reply:
-            avail_topics = ", ".join(current_hero["topics"].keys())
-            reply = f"Интересен въпрос! За съжаление в моята офлайн памет нямам записан отговор за това. Опитайте да ме попитате за: **{avail_topics}**."
+            with st.expander("✏️ Редактиране / изтриване на отсъствия"):
+                st.caption("Променете клетка или изберете ред и натиснете Delete, за да го изтриете. След това натиснете „Запази промените“.")
+                edit_ab = adf.copy()
+                edit_ab["date"] = pd.to_datetime(edit_ab["date"]).dt.date
+                edited_ab = st.data_editor(
+                    edit_ab, num_rows="dynamic", hide_index=True, key="absences_editor",
+                    column_config={
+                        "student": st.column_config.SelectboxColumn("Ученик", options=J["students"]),
+                        "date": st.column_config.DateColumn("Дата"),
+                        "kind": st.column_config.SelectboxColumn("Вид", options=ABS_KINDS),
+                        "hours": st.column_config.NumberColumn("Часове", min_value=1, max_value=10, step=1),
+                        "note": st.column_config.TextColumn("Бележка"),
+                    }
+                )
+                if st.button("💾 Запази промените", key="save_abs_edit"):
+                    J["absences"] = editor_to_absences(edited_ab)
+                    save_journal(J)
+                    st.success("Промените са записани.")
+                    st.rerun()
 
-        st.session_state.chat_history.append({"role": "assistant", "content": reply})
-        st.rerun()
+    # ---------- СПРАВКИ ----------
+    with tab_rep:
+        if not J["students"]:
+            st.info("Първо добавете ученици в раздел „Ученици“.")
+        else:
+            summary = build_summary(J)
+            st.markdown("#### Обобщение за класа")
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Ученици", len(J["students"]))
+            all_grades = [g["grade"] for g in J["grades"] if g["student"] in J["students"]]
+            m2.metric("Среден успех на класа", f"{sum(all_grades) / len(all_grades):.2f}" if all_grades else "—")
+            m3.metric("Отсъствия (ч.)", int(summary["Общо отсъствия (ч.)"].sum()))
+            st.dataframe(summary, hide_index=True)
+
+            d1, d2 = st.columns(2)
+            with d1:
+                st.download_button(
+                    "📥 Справка за класа (Word)",
+                    data=create_table_word("Справка за класа - оценки и отсъствия", [("Обобщение по ученици", summary.fillna("—"))]),
+                    file_name="Spravka_klas.docx", mime=WORD_MIME
+                )
+            with d2:
+                st.download_button(
+                    "📥 Справка за класа (CSV за Excel)",
+                    data=summary.to_csv(index=False).encode("utf-8-sig"),
+                    file_name="Spravka_klas.csv", mime="text/csv"
+                )
+
+            st.markdown("---")
+            st.markdown("#### Справка за отделен ученик")
+            sel = st.selectbox("Ученик:", J["students"], key="rep_student")
+            sg = pd.DataFrame([g for g in J["grades"] if g["student"] == sel], columns=GR_COLS)
+            sa = pd.DataFrame([a for a in J["absences"] if a["student"] == sel], columns=AB_COLS)
+
+            if sg.empty:
+                by_subject = pd.DataFrame(columns=["Предмет", "Брой оценки", "Среден успех"])
+                st.info("Този ученик още няма оценки.")
+            else:
+                by_subject = sg.groupby("subject")["grade"].agg(["count", "mean"]).round(2).reset_index()
+                by_subject.columns = ["Предмет", "Брой оценки", "Среден успех"]
+                st.markdown("**Среден успех по предмети:**")
+                st.dataframe(by_subject, hide_index=True)
+                st.markdown("**Всички оценки:**")
+                st.dataframe(pretty_df(sg, GR_NAMES), hide_index=True)
+
+            if sa.empty:
+                st.info("Този ученик няма отсъствия.")
+            else:
+                st.markdown("**Отсъствия:**")
+                st.dataframe(pretty_df(sa, AB_NAMES), hide_index=True)
+
+            st.download_button(
+                f"📥 Справка за {sel} (Word)",
+                data=create_table_word(
+                    f"Справка за ученика: {sel}",
+                    [("Среден успех по предмети", by_subject),
+                     ("Оценки", pretty_df(sg, GR_NAMES)),
+                     ("Отсъствия", pretty_df(sa, AB_NAMES))]
+                ),
+                file_name=f"Spravka_{sel.replace(' ', '_')}.docx", mime=WORD_MIME
+            )
 
 # =========================================================
 # ИНСТРУМЕНТ 2: ГЕНЕРАТОР НА ТЕСТ
