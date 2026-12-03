@@ -1,37 +1,47 @@
 import streamlit as st
-from groq import Groq
 from docx import Document
 import io
+import random
 
-# Настройки на страницата
-st.set_page_config(page_title="AI Помощник за Учители", page_icon="🎓", layout="centered")
-st.title("🎓 AI Асистент за Учители")
+# 1. Настройки на страницата
+st.set_page_config(
+    page_title="Учителски Помощник (Офлайн)",
+    page_icon="🎓",
+    layout="centered"
+)
 
-# Проверка за API ключ
-api_key = st.secrets.get("GROQ_API_KEY")
-if not api_key:
-    st.error("⚠️ Липсва GROQ_API_KEY! Добавете го в Settings -> Secrets на Streamlit.")
-    st.stop()
+# 2. Персонализиран фон (Background) и стил
+page_bg_css = """
+<style>
+[data-testid="stAppViewContainer"] {
+    background: linear-gradient(135deg, #e0f2fe 0%, #f0fdf4 50%, #fef9c3 100%);
+}
+[data-testid="stSidebar"] {
+    background-color: rgba(255, 255, 255, 0.9);
+    border-right: 1px solid #cbd5e1;
+}
+[data-testid="stHeader"] {
+    background-color: rgba(0, 0, 0, 0);
+}
+</style>
+"""
+st.markdown(page_bg_css, unsafe_allow_html=True)
 
-@st.cache_resource
-def get_groq_client(key):
-    return Groq(api_key=key)
+st.title("🎓 Помощник за Учители (Без API)")
 
-client = get_groq_client(api_key)
-
-# Функция за превръщане на текста в Word документ (.docx)
-def create_word_doc(text_content, subject, grade):
+# Функция за генериране на Word документ (.docx)
+def create_word_doc(title, content_text, is_test=False):
     doc = Document()
-    doc.add_heading(f"Тест по {subject or 'предмета'} – {grade}", level=1)
-    doc.add_paragraph("Име и фамилия: ........................................................................   Клас: ........   №: ........")
-    doc.add_paragraph("-" * 75)
+    doc.add_heading(title, level=1)
     
-    for line in text_content.split("\n"):
-        clean_line = line.replace("**", "").replace("###", "").replace("##", "").strip()
-        if clean_line:
-            p = doc.add_paragraph(clean_line)
-            # Удебеляване на въпросите и заглавията
-            if clean_line[0].isdigit() and "." in clean_line[:4] or "КЛЮЧ" in clean_line.upper():
+    if is_test:
+        doc.add_paragraph("Име и фамилия: ........................................................................   Клас: ........   №: ........")
+        doc.add_paragraph("-" * 75)
+        
+    for line in content_text.split("\n"):
+        if line.strip():
+            p = doc.add_paragraph(line.strip())
+            if line.strip()[0].isdigit() and "." in line[:4]:
                 p.runs[0].bold = True
                 
     buffer = io.BytesIO()
@@ -39,107 +49,329 @@ def create_word_doc(text_content, subject, grade):
     buffer.seek(0)
     return buffer
 
-# Странично меню
+# 3. Странично меню
 st.sidebar.header("🛠️ Инструменти")
 tool = st.sidebar.radio(
-    "Изберете задача:",
+    "Изберете функция:",
     [
-        "Генератор на тест",
-        "План на урок",
-        "Диференцирани задачи (3 нива)",
-        "Критериална матрица (Рубрика)",
-        "Имейл до родител (от бележки)",
-        "Ролева игра (Исторически/Литературен герой)"
+        "💬 Чат с исторически герой",
+        "📝 Генератор на тест (от въведени въпроси)",
+        "📋 Бърз план на урок (Шаблон)",
+        "📊 Критериална матрица (Рубрика)",
+        "✉️ Имейл до родител (Шаблони)"
     ]
 )
 
-# Общ контекст
-col1, col2 = st.columns(2)
-with col1:
-    subject = st.text_input("Предмет:", placeholder="напр. История, БЕЛ, Математика")
-with col2:
-    grade = st.selectbox("Клас:", [f"{i}. клас" for i in range(1, 13)])
-
-# СПЕЦИФИЧНИ НАСТРОЙКИ ЗА ГЕНЕРАТОРА НА ТЕСТ
-if tool == "Генератор на тест":
-    st.markdown("### ⚙️ Настройки на теста")
-    t_col1, t_col2, t_col3 = st.columns(3)
-    with t_col1:
-        num_mc = st.number_input("Затворени въпроси (А-Г):", min_value=1, max_value=20, value=6)
-    with t_col2:
-        num_open = st.number_input("Отворени въпроси:", min_value=0, max_value=10, value=2)
-    with t_col3:
-        difficulty = st.selectbox("Трудност:", ["Базова", "Стандартна", "Повишена (НВО/ДЗИ)"])
-        
-    include_scale = st.checkbox("Включи точки за всеки въпрос и скала за оценяване (2–6)", value=True)
-    two_variants = st.checkbox("Създай 2 равностойни варианта (Група А и Група Б)", value=False)
-
-user_input = st.text_area(
-    "Тема на теста или текст от учебника:",
-    height=150,
-    placeholder="Въведете темата (напр. Българското възраждане) или поставете директно текста на урока..."
-)
-
-if "generated_result" not in st.session_state:
-    st.session_state.generated_result = ""
-
-if st.button("Генерирай ✨", type="primary"):
-    if not user_input.strip():
-        st.warning("Моля, въведете тема или текст преди да натиснете бутона.")
-    else:
-        with st.spinner("AI съставя теста..."):
-            subj_text = subject.strip() if subject.strip() else "съответния предмет"
-            
-            if tool == "Генератор на тест":
-                variant_text = "Създай ДВА равностойни варианта (Група А и Група Б)." if two_variants else "Създай един вариант на теста."
-                scale_text = "Задължително посочи максималния брой точки след всеки въпрос и добави скала за оценяване (Слаб 2, Среден 3, Добър 4, Много добър 5, Отличен 6) в края." if include_scale else ""
-                
-                prompt = f"""
-                Създай професионален училищен тест по {subj_text} за {grade} върху следния материал/тема: '{user_input}'.
-                Изисквания:
-                - Трудност: {difficulty}
-                - {variant_text}
-                - Точно {num_mc} въпроса с избираем отговор (с 4 опции: А, Б, В, Г, от които само една е вярна).
-                - Точно {num_open} отворени въпроса, изискващи кратък свободен отговор или аргументация.
-                - {scale_text}
-                - В самия край, след ясно разделение '--- КЛЮЧ С ВЕРНИТЕ ОТГОВОРИ ---', напиши верните отговори и примерни насоки за отворените въпроси.
-                """
-            else:
-                # Тук остават промптовете за останалите инструменти от предишния код
-                prompt = f"Създай материал за {tool} по {subj_text} за {grade} на тема: '{user_input}'."
-
-            try:
-                chat_completion = client.chat.completions.create(
-                    messages=[
-                        {"role": "system", "content": "Ти си опитен български учител и съставител на тестове по стандартите на МОН. Пиши на безупречен български език."},
-                        {"role": "user", "content": prompt}
-                    ],
-                    model="llama-3.3-70b-versatile",
-                    temperature=0.5, # По-ниска температура за по-точни факти при тестове
-                )
-                st.session_state.generated_result = chat_completion.choices[0].message.content
-            except Exception as e:
-                st.error(f"Грешка: {e}")
-
-# Показване на резултата и бутони за сваляне
-if st.session_state.generated_result:
-    st.markdown("---")
-    st.markdown(st.session_state.generated_result)
+# =========================================================
+# ИНСТРУМЕНТ 1: ЧАТБОТ БЕЗ API (С БАЗА ЗНАНИЯ И БУТОНИ)
+# =========================================================
+if tool == "💬 Чат с исторически герой":
+    st.subheader("🎭 Среща с историческа личност")
     
-    st.markdown("### 📥 Изтегляне")
-    d_col1, d_col2 = st.columns(2)
-    with d_col1:
-        word_file = create_word_doc(st.session_state.generated_result, subject, grade)
-        st.download_button(
-            label="📄 Свали като Word (.docx)",
-            data=word_file,
-            file_name=f"Test_{grade.replace('. ', '_')}.docx",
-            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    col1, col2 = st.columns([3, 1])
+    with col1:
+        hero = st.selectbox("Изберете събеседник:", ["Васил Левски", "Христо Ботев", "Иван Вазов"])
+    with col2:
+        st.write("")
+        st.write("")
+        if st.button("🗑️ Изчисти"):
+            st.session_state.chat_history = []
+            st.rerun()
+
+    heroes_db = {
+        "Васил Левски": {
+            "greeting": "Здравейте, млади приятели! Аз съм Васил Левски. Попитайте ме за моя роден град, за комитетите или за моя завет!",
+            "topics": {
+                "роден": "Роден съм на 18 юли 1837 г. в будния подбалкански град Карлово в семейството на Иван и Гина Кунчеви.",
+                "карлово": "Карлово е моят роден край. Там оставих майка си, за да тръгна по пътя на народната свобода.",
+                "комитет": "Създадох Вътрешната революционна организация, защото вярвах, че освобождението ни трябва да дойде от самите нас, а не от чужда помощ.",
+                "девиз": "Моят завет е кратък: 'Дела трябват, а не думи!' и 'Ако печеля, печеля за цял народ – ако загубя, губя само мене си.'",
+                "свобода": "Ние сме във времето и времето е в нас; то нас обръща и ние него обръщаме. Свободата иска чисти и единни сърца!"
+            },
+            "suggestions": ["Къде си роден?", "Какъв е твоят девиз?", "Защо създаде комитетите?"]
+        },
+        "Христо Ботев": {
+            "greeting": "Здравейте, юнаци! Аз съм Христо Ботев – поет и революционер. Какво искате да знаете за моята поезия, вестниците или четата?",
+            "topics": {
+                "роден": "Роден съм на 6 януари 1848 г. в Калофер. Баща ми, даскал Ботьо Петков, ме научи да обичам книгата и родината.",
+                "поезия": "Написах само 20 стихотворения, но в тях вложих цялата си душа – 'Хаджи Димитър', 'Майце си', 'Моята молитва', 'На прощаване'.",
+                "козлодуй": "През май 1876 г. с моята чета превзехме кораба 'Радецки' и слязохме на българския бряг при Козлодуй, за да помогнем на Априлското въстание.",
+                "свобода": "Тоз, който падне в бой за свобода, той не умира!"
+            },
+            "suggestions": ["Къде си роден?", "Разкажи за твоята поезия", "Какво стана при Козлодуй?"]
+        },
+        "Иван Вазов": {
+            "greeting": "Добре дошли, драги ученици! Аз съм Иван Вазов. Питайте ме за 'Под игото', за българския език или за моите пътешествия из родината.",
+            "topics": {
+                "роден": "Роден съм на 9 юли 1850 г. в Сопот – красив град в полите на Стара планина.",
+                "под игото": "Романът 'Под игото' написах в изгнание в Одеса. В него описах живота на българите в навечерието на Априлското въстание.",
+                "език": "В стихотворението 'Българският език' защитих нашата реч от онези, които я наричаха груба. Тя е свещена и звучна!",
+                "опълченците": "'Опълченците на Шипка' е част от цикъла 'Епопея на забравените', с който исках да припомня героизма на българите."
+            },
+            "suggestions": ["Къде си роден?", "Как написа 'Под игото'?", "Защо написа 'Българският език'?"]
+        }
+    }
+
+    current_hero = heroes_db[hero]
+
+    if "chat_history" not in st.session_state or st.session_state.get("active_hero") != hero:
+        st.session_state.active_hero = hero
+        st.session_state.chat_history = [{"role": "assistant", "content": current_hero["greeting"]}]
+
+    for msg in st.session_state.chat_history:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+
+    st.write("💡 **Бързи въпроси (натиснете бутон или напишете свой въпрос долу):**")
+    b_cols = st.columns(len(current_hero["suggestions"]))
+    clicked_question = None
+    for idx, q_text in enumerate(current_hero["suggestions"]):
+        if b_cols[idx].button(q_text, key=f"btn_{idx}"):
+            clicked_question = q_text
+
+    typed_question = st.chat_input(f"Попитайте {hero}...")
+    user_query = clicked_question or typed_question
+
+    if user_query:
+        st.session_state.chat_history.append({"role": "user", "content": user_query})
+        
+        reply = None
+        q_lower = user_query.lower()
+        for keyword, answer in current_hero["topics"].items():
+            if keyword in q_lower:
+                reply = answer
+                break
+        
+        if not reply:
+            avail_topics = ", ".join(current_hero["topics"].keys())
+            reply = f"Интересен въпрос! За съжаление в моята офлайн памет нямам записан отговор за това. Опитайте да ме попитате за: **{avail_topics}**."
+
+        st.session_state.chat_history.append({"role": "assistant", "content": reply})
+        st.rerun()
+
+# =========================================================
+# ИНСТРУМЕНТ 2: ГЕНЕРАТОР НА ТЕСТ (РАЗБЪРКВАНЕ И WORD ЕКСПОРТ)
+# =========================================================
+elif tool == "📝 Генератор на тест (от въведени въпроси)":
+    st.subheader("📝 Офлайн генератор и разбърквач на тестове")
+    st.info("Въведете въпросите и отговорите, а приложението автоматично ще създаде **Група А и Група Б** с разбъркан ред и Word файл за печат.")
+
+    col1, col2 = st.columns(2)
+    with col1:
+        subject = st.text_input("Предмет:", value="История и цивилизации")
+    with col2:
+        grade = st.selectbox("Клас:", [f"{i}. клас" for i in range(1, 13)], index=5)
+
+    raw_questions = st.text_area(
+        "Въпроси (формат: Въпрос | Верен отговор | Грешен 1 | Грешен 2 | Грешен 3):",
+        height=180,
+        value=(
+            "През коя година е основана Българската държава? | 681 г. | 864 г. | 1018 г. | 1396 г.\n"
+            "Кой владетел покръства българите? | Княз Борис I | Хан Аспарух | Цар Симеон I | Хан Крум\n"
+            "Къде е първата българска столица? | Плиска | Велики Преслав | Търново | Охрид\n"
+            "Кой създава глаголицата? | Св. св. Кирил и Методий | Климент Охридски | Паисий Хилендарски | Софроний Врачански"
         )
-    with d_col2:
+    )
+
+    if st.button("Генерирай Група А и Група Б ✨", type="primary"):
+        lines = [line.strip() for line in raw_questions.split("\n") if "|" in line]
+        if not lines:
+            st.warning("Моля, въведете поне един въпрос, разделен със знака '|'.")
+        else:
+            parsed_q = []
+            for line in lines:
+                parts = [p.strip() for p in line.split("|")]
+                if len(parts) >= 2:
+                    parsed_q.append((parts[0], parts[1], parts[1:]))
+
+            output_text = ""
+            answer_key = "\n--- КЛЮЧ С ВЕРНИТЕ ОТГОВОРИ ---\n"
+            letters = ["А", "Б", "В", "Г", "Д"]
+
+            for group_name in ["ГРУПА А", "ГРУПА Б"]:
+                output_text += f"\n================ {group_name} ================\n\n"
+                answer_key += f"\n{group_name}:\n"
+                
+                shuffled_questions = parsed_q.copy()
+                random.shuffle(shuffled_questions)
+
+                for i, (q_text, correct_ans, all_ans) in enumerate(shuffled_questions, 1):
+                    shuffled_ans = all_ans.copy()
+                    random.shuffle(shuffled_ans)
+                    
+                    output_text += f"{i}. {q_text}\n"
+                    for idx, ans in enumerate(shuffled_ans):
+                        letter = letters[idx] if idx < len(letters) else str(idx + 1)
+                        output_text += f"   {letter}) {ans}\n"
+                        if ans == correct_ans:
+                            answer_key += f"{i}. {letter} ({correct_ans})\n"
+                    output_text += "\n"
+
+            full_test = output_text + answer_key
+            st.markdown("### Преглед на теста:")
+            st.text(full_test)
+
+            word_doc = create_word_doc(f"Тест по {subject} – {grade}", full_test, is_test=True)
+            st.download_button(
+                label="📄 Свали готовия тест като Word (.docx)",
+                data=word_doc,
+                file_name=f"Test_{subject}_{grade}.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            )
+            # Помощна функция за експорт на План на урок с истинска таблица в Word (.docx)
+def create_lesson_word(subj, grade, topic, lesson_type, duration, goals, materials, methods, steps, homework):
+    doc = Document()
+    doc.add_heading(f"ПЛАН-КОНСПЕКТ НА УРОК", level=1)
+    
+    # Основна информация
+    info_p = doc.add_paragraph()
+    info_p.add_run("Учебен предмет: ").bold = True
+    info_p.add_run(f"{subj or 'Не е посочен'}   |   ")
+    info_p.add_run("Клас: ").bold = True
+    info_p.add_run(f"{grade}\n")
+    info_p.add_run("Тема на урока: ").bold = True
+    info_p.add_run(f"{topic or 'Не е посочена'}\n")
+    info_p.add_run("Вид на урока: ").bold = True
+    info_p.add_run(f"{lesson_type} ({duration} мин.)")
+
+    doc.add_heading("1. Цели на урока", level=2)
+    doc.add_paragraph(goals if goals.strip() else "Да се усвоят и приложат основните знания и умения по темата.")
+
+    doc.add_heading("2. Необходими материали и методи", level=2)
+    doc.add_paragraph(f"Материали: {', '.join(materials) if materials else 'Учебник, тетрадка, дъска'}")
+    doc.add_paragraph(f"Методи и похвати: {', '.join(methods) if methods else 'Беседа, обяснение, самостоятелна работа'}")
+
+    doc.add_heading("3. Ход на урока", level=2)
+    
+    # Създаване на таблица в Word
+    table = doc.add_table(rows=1, cols=3)
+    table.style = 'Table Grid'
+    hdr_cells = table.rows[0].cells
+    hdr_cells[0].text = 'Време'
+    hdr_cells[1].text = 'Етап на урока'
+    hdr_cells[2].text = 'Дейност на учителя и учениците'
+    
+    for cell in hdr_cells:
+        cell.paragraphs[0].runs[0].bold = True
+
+    for time_str, stage_name, activity in steps:
+        row_cells = table.add_row().cells
+        row_cells[0].text = time_str
+        row_cells[1].text = stage_name
+        row_cells[2].text = activity
+
+    doc.add_heading("4. Домашна работа", level=2)
+    doc.add_paragraph(homework if homework.strip() else "Няма зададена домашна работа.")
+
+    buffer = io.BytesIO()
+    doc.save(buffer)
+    buffer.seek(0)
+    return buffer
+
+# =========================================================
+# ИНСТРУМЕНТ 3: УМЕН КОНСТРУКТОР ЗА ПЛАН НА УРОК (БЕЗ API)
+# =========================================================
+elif tool == "📋 Бърз план на урок (Шаблон)":
+    st.subheader("📋 Конструктор на план-конспект за урок")
+    
+    c1, c2 = st.columns(2)
+    with c1:
+        subj = st.text_input("Учебен предмет:", placeholder="напр. Български език и литература")
+        topic = st.text_input("Тема на урока:", placeholder="напр. Видове изречения по цел на изказване")
+    with c2:
+        grade = st.selectbox("Клас:", [f"{i}. клас" for i in range(1, 13)], index=4)
+        lesson_type = st.selectbox("Вид на урока:", ["Нови знания", "Упражнение", "Обобщение", "Контрол и оценка"])
+
+    c3, c4 = st.columns(2)
+    with c3:
+        duration = st.radio("Продължителност на часа:", [35, 40, 45, 80], index=1, horizontal=True)
+    with c4:
+        materials = st.multiselect(
+            "Необходими материали:",
+            ["Учебник и тетрадка", "Мултимедия / Презентация", "Работни листове", "Интерактивна дъска", "Табла / Карти", "Лабораторни уреди"],
+            default=["Учебник и тетрадка", "Мултимедия / Презентация"]
+        )
+
+    methods = st.multiselect(
+        "Методи на преподаване:",
+        ["Беседа", "Обяснение / Лекция", "Работа в групи", "Мозъчна атака", "Дискусия", "Самостоятелна работа", "Ролева игра", "Решаване на казуси"],
+        default=["Беседа", "Самостоятелна работа"]
+    )
+
+    goals = st.text_area(
+        "Основни цели на урока (можете да редактирате):",
+        height=90,
+        value="1. Образователна: Учениците да усвоят ключовите понятия по темата.\n2. Практическа: Да прилагат наученото при решаване на конкретни задачи.\n3. Възпитателна: Да развиват умения за работа в екип и критично мислене."
+    )
+    
+    homework = st.text_input("Домашна работа:", placeholder="напр. Учебна тетрадка, стр. 24, упр. 1 и 2")
+
+    # Автоматично изчисляване на минутите и етапите според вида на урока
+    def generate_lesson_steps(l_type, total_mins):
+        # Пропорционално разпределение на времето
+        t1 = max(3, round(total_mins * 0.10))
+        t2 = max(5, round(total_mins * 0.15))
+        t4 = max(4, round(total_mins * 0.12))
+        t5 = max(2, round(total_mins * 0.08))
+        t3 = total_mins - (t1 + t2 + t4 + t5) # Основната част поема остатъка
+
+        if l_type == "Нови знания":
+            return [
+                (f"{t1} мин.", "Организационен момент", "Поздрав, проверка на присъствията и готовността на класа за работа."),
+                (f"{t2} мин.", "Актуализиране на знания", "Проверка на домашната работа и кратка беседа за свързване със стария материал."),
+                (f"{t3} мин.", "Преподаване на новия материал", f"Обяснение на темата '{topic or 'новия урок'}'. Записване на плана на дъската и работа с примери."),
+                (f"{t4} мин.", "Затвърдяване", "Кратки въпроси или задача за проверка доколко учениците са разбрали новия материал."),
+                (f"{t5} мин.", "Заключение и домашна работа", "Обобщение на наученото, оценка на активността и задаване на домашна работа.")
+            ]
+        elif l_type == "Упражнение":
+            return [
+                (f"{t1} мин.", "Организационен момент", "Проверка на присъствията и подготовка на работните материали."),
+                (f"{t2} мин.", "Припомняне на правилата", "Кратък преговор на основните правила и формули, необходими за упражненията."),
+                (f"{t3} мин.", "Практическа работа", "Изпълнение на задачи от учебника/работния лист. Индивидуална или групова работа с насоки от учителя."),
+                (f"{t4} мин.", "Проверка и анализ", "Обсъждане на решенията на дъската и коригиране на допуснатите грешки."),
+                (f"{t5} мин.", "Оценяване и домашна работа", "Поощряване на най-активните ученици и поставяне на задачи за самоподготовка.")
+            ]
+        elif l_type == "Обобщение":
+            return [
+                (f"{t1} мин.", "Организационен момент", "Въвеждане в целта на обобщителния урок."),
+                (f"{t2} мин.", "Систематизиране (Мозъчна атака)", "Извеждане на основните понятия и връзки от целия раздел на дъската (мисловна карта)."),
+                (f"{t3} мин.", "Обобщаващи задачи / Дискусия", "Работа по казуси, сравнителни таблици или отборна викторина върху раздела."),
+                (f"{t4} мин.", "Самооценка", "Учениците попълват кратък чеклист какво вече знаят и какво трябва да преговорят."),
+                (f"{t5} мин.", "Заключение", "Насоки за предстоящо контролно и обобщаваща оценка на класа.")
+            ]
+        else: # Контрол и оценка
+            return [
+                (f"{t1} мин.", "Инструктаж", "Раздаване на тестовете/вариантите и разясняване на критериите за оценяване."),
+                (f"{t2 + t3 + t4} мин.", "Самостоятелна работа", "Изпълнение на контролната работа от учениците при спазване на тишина и ред."),
+                (f"{t5} мин.", "Събиране на работите", "Приключване на работата, събиране на листовете и кратка обратна връзка за трудността.")
+            ]
+
+    if st.button("Генерирай план-конспект ✨", type="primary"):
+        steps = generate_lesson_steps(lesson_type, duration)
+        
+        st.markdown("---")
+        st.markdown(f"### 📄 План-конспект: {topic or 'Без заглавие'}")
+        st.markdown(f"**Предмет:** {subj or '—'} | **Клас:** {grade} | **Вид:** {lesson_type} ({duration} мин.)")
+        st.markdown(f"**Материали:** {', '.join(materials) if materials else '—'}")
+        st.markdown(f"**Методи:** {', '.join(methods) if methods else '—'}")
+        
+        st.markdown("#### Цели:")
+        st.write(goals)
+        
+        st.markdown("#### Ход на урока:")
+        # Показване като красива таблица в интерфейса
+        md_table = "| Време | Етап | Дейност |\n|---|---|---|\n"
+        for t, s, a in steps:
+            md_table += f"| **{t}** | {s} | {a} |\n"
+        st.markdown(md_table)
+        
+        st.markdown(f"**Домашна работа:** {homework if homework.strip() else 'Няма зададена.'}")
+
+        # Бутон за сваляне като форматиран Word документ с таблица
+        word_file = create_lesson_word(subj, grade, topic, lesson_type, duration, goals, materials, methods, steps, homework)
         st.download_button(
-            label="📝 Свали като текст (.txt)",
-            data=st.session_state.generated_result,
-            file_name="test.txt",
-            mime="text/plain"
+            label="📥 Свали план-конспекта в Word (.docx)",
+            data=word_file,
+            file_name=f"Plan_{subj or 'urok'}_{grade.replace('. ', '_')}.docx",
+            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         )
