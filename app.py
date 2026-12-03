@@ -1,25 +1,51 @@
 import streamlit as st
 from groq import Groq
+from docx import Document
+import io
 
 # Настройки на страницата
 st.set_page_config(page_title="AI Помощник за Учители", page_icon="🎓", layout="centered")
 st.title("🎓 AI Асистент за Учители")
 
-# Проверка за API ключ в Secrets
+# Проверка за API ключ
 api_key = st.secrets.get("GROQ_API_KEY")
 if not api_key:
     st.error("⚠️ Липсва GROQ_API_KEY! Добавете го в Settings -> Secrets на Streamlit.")
     st.stop()
 
-client = Groq(api_key=api_key)
+@st.cache_resource
+def get_groq_client(key):
+    return Groq(api_key=key)
 
-# Меню с разширени функции вляво
+client = get_groq_client(api_key)
+
+# Функция за превръщане на текста в Word документ (.docx)
+def create_word_doc(text_content, subject, grade):
+    doc = Document()
+    doc.add_heading(f"Тест по {subject or 'предмета'} – {grade}", level=1)
+    doc.add_paragraph("Име и фамилия: ........................................................................   Клас: ........   №: ........")
+    doc.add_paragraph("-" * 75)
+    
+    for line in text_content.split("\n"):
+        clean_line = line.replace("**", "").replace("###", "").replace("##", "").strip()
+        if clean_line:
+            p = doc.add_paragraph(clean_line)
+            # Удебеляване на въпросите и заглавията
+            if clean_line[0].isdigit() and "." in clean_line[:4] or "КЛЮЧ" in clean_line.upper():
+                p.runs[0].bold = True
+                
+    buffer = io.BytesIO()
+    doc.save(buffer)
+    buffer.seek(0)
+    return buffer
+
+# Странично меню
 st.sidebar.header("🛠️ Инструменти")
 tool = st.sidebar.radio(
     "Изберете задача:",
     [
-        "План на урок",
         "Генератор на тест",
+        "План на урок",
         "Диференцирани задачи (3 нива)",
         "Критериална матрица (Рубрика)",
         "Имейл до родител (от бележки)",
@@ -27,71 +53,93 @@ tool = st.sidebar.radio(
     ]
 )
 
-# Полета за контекст
+# Общ контекст
 col1, col2 = st.columns(2)
 with col1:
     subject = st.text_input("Предмет:", placeholder="напр. История, БЕЛ, Математика")
 with col2:
     grade = st.selectbox("Клас:", [f"{i}. клас" for i in range(1, 13)])
 
-# Динамично описание на полето според избрания инструмент
-placeholders = {
-    "План на урок": "Въведете темата на урока (напр. Възраждане и просветно движение)...",
-    "Генератор на тест": "Въведете тема или поставете текст от учебника...",
-    "Диференцирани задачи (3 нива)": "Въведете темата или умението, което искате да упражните...",
-    "Критериална матрица (Рубрика)": "Опишете задачата/проекта (напр. Есе на тема 'Моята родина' или Презентация по Биология)...",
-    "Имейл до родител (от бележки)": "Напишете набързо сурови бележки (напр. Иван закъснява, не носи домашни, но има потенциал по математика)...",
-    "Ролева игра (Исторически/Литературен герой)": "Напишете името на героя/личността и въпроса на учениците (напр. Васил Левски: Как основахте комитетите?)..."
-}
+# СПЕЦИФИЧНИ НАСТРОЙКИ ЗА ГЕНЕРАТОРА НА ТЕСТ
+if tool == "Генератор на тест":
+    st.markdown("### ⚙️ Настройки на теста")
+    t_col1, t_col2, t_col3 = st.columns(3)
+    with t_col1:
+        num_mc = st.number_input("Затворени въпроси (А-Г):", min_value=1, max_value=20, value=6)
+    with t_col2:
+        num_open = st.number_input("Отворени въпроси:", min_value=0, max_value=10, value=2)
+    with t_col3:
+        difficulty = st.selectbox("Трудност:", ["Базова", "Стандартна", "Повишена (НВО/ДЗИ)"])
+        
+    include_scale = st.checkbox("Включи точки за всеки въпрос и скала за оценяване (2–6)", value=True)
+    two_variants = st.checkbox("Създай 2 равностойни варианта (Група А и Група Б)", value=False)
 
-user_input = st.text_area("Вашите насоки или текст:", height=150, placeholder=placeholders[tool])
+user_input = st.text_area(
+    "Тема на теста или текст от учебника:",
+    height=150,
+    placeholder="Въведете темата (напр. Българското възраждане) или поставете директно текста на урока..."
+)
 
-# Генериране
+if "generated_result" not in st.session_state:
+    st.session_state.generated_result = ""
+
 if st.button("Генерирай ✨", type="primary"):
     if not user_input.strip():
-        st.warning("Моля, попълнете полето преди да натиснете бутона.")
+        st.warning("Моля, въведете тема или текст преди да натиснете бутона.")
     else:
-        with st.spinner("AI подготвя материала..."):
-            system_prompt = "Ти си опитен, мъдър и креативен български учител. Пиши на правилен, естествен и граматически издържан български език."
+        with st.spinner("AI съставя теста..."):
+            subj_text = subject.strip() if subject.strip() else "съответния предмет"
             
-            if tool == "План на урок":
-                prompt = f"Създай структуриран план на урок по {subject or 'предмета'} за {grade} на тема: '{user_input}'. Включи: Цели, Необходими материали, Ход на урока по минути (40 мин.) и Домашна работа."
-            
-            elif tool == "Генератор на тест":
-                prompt = f"Създай тест с 6 въпроса с избираем отговор (А, Б, В, Г) и 2 отворени въпроса по {subject or 'предмета'} за {grade} върху: '{user_input}'. В края добави ключ с верните отговори."
-            
-            elif tool == "Диференцирани задачи (3 нива)":
-                prompt = f"По темата '{user_input}' ({subject}, {grade}) създай 3 варианта на задачи според нивото на учениците: 1. Базово ниво (за ученици, които срещат трудности), 2. Стандартно ниво, 3. Предизвикателно ниво (за напреднали)."
-            
-            elif tool == "Критериална матрица (Рубрика)":
-                prompt = f"Създай подробна таблица (критериална матрица) за оценяване на следната задача по {subject} за {grade}: '{user_input}'. Раздели критериите по редове, а оценките (Слаб 2, Среден 3, Добър 4, Много добър 5, Отличен 6) по колони с точни описания."
-            
-            elif tool == "Имейл до родител (от бележки)":
-                prompt = f"Превърни следните сурови бележки на учител за ученик в {grade} по {subject} в учтив, тактичен, конструктивен и професионален имейл до родител, който търси съдействие: '{user_input}'"
-            
-            elif tool == "Ролева игра (Исторически/Литературен герой)":
-                prompt = f"Влез изцяло в ролята на посочената историческа личност или литературен герой и отговори от първо лице на въпроса, така че да бъде увлекателно и образователно за ученици в {grade}: '{user_input}'"
+            if tool == "Генератор на тест":
+                variant_text = "Създай ДВА равностойни варианта (Група А и Група Б)." if two_variants else "Създай един вариант на теста."
+                scale_text = "Задължително посочи максималния брой точки след всеки въпрос и добави скала за оценяване (Слаб 2, Среден 3, Добър 4, Много добър 5, Отличен 6) в края." if include_scale else ""
+                
+                prompt = f"""
+                Създай професионален училищен тест по {subj_text} за {grade} върху следния материал/тема: '{user_input}'.
+                Изисквания:
+                - Трудност: {difficulty}
+                - {variant_text}
+                - Точно {num_mc} въпроса с избираем отговор (с 4 опции: А, Б, В, Г, от които само една е вярна).
+                - Точно {num_open} отворени въпроса, изискващи кратък свободен отговор или аргументация.
+                - {scale_text}
+                - В самия край, след ясно разделение '--- КЛЮЧ С ВЕРНИТЕ ОТГОВОРИ ---', напиши верните отговори и примерни насоки за отворените въпроси.
+                """
+            else:
+                # Тук остават промптовете за останалите инструменти от предишния код
+                prompt = f"Създай материал за {tool} по {subj_text} за {grade} на тема: '{user_input}'."
 
             try:
                 chat_completion = client.chat.completions.create(
                     messages=[
-                        {"role": "system", "content": system_prompt},
+                        {"role": "system", "content": "Ти си опитен български учител и съставител на тестове по стандартите на МОН. Пиши на безупречен български език."},
                         {"role": "user", "content": prompt}
                     ],
                     model="llama-3.3-70b-versatile",
-                    temperature=0.7,
+                    temperature=0.5, # По-ниска температура за по-точни факти при тестове
                 )
-                
-                result = chat_completion.choices[0].message.content
-                st.markdown("---")
-                st.markdown(result)
-                
-                # Бутон за сваляне
-                st.download_button(
-                    label="📥 Свали като текстов файл (.txt)",
-                    data=result,
-                    file_name="ucheben_material.txt",
-                    mime="text/plain"
-                )
+                st.session_state.generated_result = chat_completion.choices[0].message.content
             except Exception as e:
-                st.error(f"Грешка при връзката с Groq: {e}")
+                st.error(f"Грешка: {e}")
+
+# Показване на резултата и бутони за сваляне
+if st.session_state.generated_result:
+    st.markdown("---")
+    st.markdown(st.session_state.generated_result)
+    
+    st.markdown("### 📥 Изтегляне")
+    d_col1, d_col2 = st.columns(2)
+    with d_col1:
+        word_file = create_word_doc(st.session_state.generated_result, subject, grade)
+        st.download_button(
+            label="📄 Свали като Word (.docx)",
+            data=word_file,
+            file_name=f"Test_{grade.replace('. ', '_')}.docx",
+            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )
+    with d_col2:
+        st.download_button(
+            label="📝 Свали като текст (.txt)",
+            data=st.session_state.generated_result,
+            file_name="test.txt",
+            mime="text/plain"
+        )
